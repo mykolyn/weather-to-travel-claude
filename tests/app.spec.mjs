@@ -149,21 +149,23 @@ test.describe('map', () => {
     const pins = [...document.querySelectorAll('#map .end-pin')].map(p => p.getBoundingClientRect());
     if (pins.length < 2) return 0;
     const [a, b] = [pins[0], pins[pins.length - 1]];
-    return Math.hypot(a.x - b.x, a.y - b.y);
+    const box = document.querySelector('#map').getBoundingClientRect();
+    // Distance between the A and B pins as a share of the map's shorter side.
+    return Math.hypot(a.x - b.x, a.y - b.y) / Math.min(box.width, box.height);
   });
 
   test('zooms to the route (start east of destination: San Jose → San Francisco)', async ({ page }) => {
     await openTrip(page, TRIPS.sf);
     await expect(page.locator('#map .wx-pin')).toHaveCount(2);
     // On the old "whole world" view both pins sat on top of each other.
-    await expect.poll(() => pinGap(page), { timeout: 10_000 }).toBeGreaterThan(200);
+    await expect.poll(() => pinGap(page), { timeout: 10_000 }).toBeGreaterThan(0.4);
   });
 
   test('still frames the trip when the forecast fails', async ({ page, context }) => {
     await context.route(/api\.open-meteo\.com/, r => r.fulfill({ status: 500, body: 'down' }));
     await page.goto(TRIPS.sf);
     await expect(page.locator('#errorCard')).toBeVisible();
-    await expect.poll(() => pinGap(page), { timeout: 10_000 }).toBeGreaterThan(200);
+    await expect.poll(() => pinGap(page), { timeout: 10_000 }).toBeGreaterThan(0.4);
   });
 });
 

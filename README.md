@@ -6,6 +6,8 @@ A ground-up rebuild of the original [Weather-to-travel](https://github.com/mykol
 
 ## What it does
 
+- **The answer first.** Results open with a call: go as planned, leave at a specific better hour, or take the other road, with one button to apply it. The road score, a confidence label (lower the further ahead the drive is) and a "no live traffic" caveat back it up.
+- **Saved drives.** Save a plan and the app re-scores it on your next visit, showing "82 → 61, forecast got worse" when it changed. A calendar reminder (.ics) links back to the drive. Everything stays in the browser; there's no account or server.
 - **Arrival-time forecasts.** The route is split into up to 15 checkpoints. Each one is matched to the hourly forecast for the moment you'll pass through it.
 - **Road score (0–100).** Rain, snow, ice (freezing temps plus moisture), thunderstorms, fog and visibility, and wind gusts are combined into one score with a plain-language verdict.
 - **When to leave.** A 72-hour bar chart scores every possible departure hour. Tap a bar, or use the arrow keys, to re-plan instantly. No new network calls are needed.
@@ -73,6 +75,10 @@ Privacy-friendly [GoatCounter](https://www.goatcounter.com/) is built in. It use
 3. Push to `main`. The deploy picks it up.
 
 What gets counted: page views (by page only), referrers, rough location, browser and screen size, plus product events: `plan`, `switch-route`, `breaks-*`, `poster` and `opened-shared-link`. Trip links contain the places people search for, so only the page path is ever sent, never the query string (`assets/js/analytics.js`; covered by `tests/analytics.spec.mjs`).
+
+## Testing with people
+
+[`docs/user-test.md`](docs/user-test.md) is a 15-minute script for testing the recommendation with five people on real drives, and for checking the forecast against what happened.
 
 ## Case study
 
