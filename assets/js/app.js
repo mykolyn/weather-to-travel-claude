@@ -34,20 +34,53 @@ const fmt = {
     const h = Math.floor(m / 60);
     return h ? `${h} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`;
   },
-  time: ts => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(ts * 1000),
-  hour: ts => new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).format(ts * 1000),
-  day: ts => {
-    const d = new Date(ts * 1000), now = new Date();
-    const diff = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
+  // Times are shown in the local time of the place they refer to. Every function takes an
+  // optional IANA zone; the default is the trip's starting zone (or the browser's before a plan).
+  time: (ts, tz) => dtf(undefined, { hour: 'numeric', minute: '2-digit' }, tz).format(ts * 1000),
+  hour: (ts, tz) => dtf(undefined, { hour: 'numeric' }, tz).format(ts * 1000),
+  day: (ts, tz) => {
+    const diff = Math.round((Date.parse(ymd(ts, tz)) - Date.parse(ymd(Date.now() / 1000, tz))) / 864e5);
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Tomorrow';
-    return new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(d);
+    return dtf(undefined, { weekday: 'short' }, tz).format(ts * 1000);
   },
-  dayTime: ts => `${fmt.day(ts)} ${fmt.time(ts)}`,
-  dayHour: ts => `${fmt.day(ts)} ${fmt.hour(ts)}`,
+  dayTime: (ts, tz) => `${fmt.day(ts, tz)} ${fmt.time(ts, tz)}`,
+  dayHour: (ts, tz) => `${fmt.day(ts, tz)} ${fmt.hour(ts, tz)}`,
 };
-const splitTime = ts => {
-  const parts = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).formatToParts(ts * 1000);
+
+// ---------- Time zones ----------
+let tripTz = null; // IANA zone of the current trip's starting point
+const dtfCache = new Map();
+function dtf(locale, opts, tz) {
+  const zone = tz || tripTz || undefined;
+  const key = `${locale}|${zone}|${JSON.stringify(opts)}`;
+  let f = dtfCache.get(key);
+  if (!f) {
+    try { f = new Intl.DateTimeFormat(locale, { ...opts, timeZone: zone }); }
+    catch { f = new Intl.DateTimeFormat(locale, opts); } // unknown zone name: fall back to the browser's
+    dtfCache.set(key, f);
+  }
+  return f;
+}
+/** 'YYYY-MM-DDTHH:MM' wall-clock time in a zone. */
+function tsToWall(ts, tz) {
+  const p = Object.fromEntries(dtf('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, tz)
+    .formatToParts(ts * 1000).map(x => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour === '24' ? '00' : p.hour}:${p.minute}`;
+}
+/** The instant (unix s) at which a zone's clocks read the given wall-clock time. */
+function wallToTs(wall, tz) {
+  const asUtc = Date.parse(`${wall}:00Z`) / 1000;
+  if (!Number.isFinite(asUtc)) return NaN;
+  let ts = asUtc;
+  for (let i = 0; i < 2; i++) ts = asUtc - (Date.parse(`${tsToWall(ts, tz)}:00Z`) / 1000 - ts);
+  return ts;
+}
+const ymd = (ts, tz) => tsToWall(ts, tz).slice(0, 10);
+const hourOf = (ts, tz) => Number(tsToWall(ts, tz).slice(11, 13));
+const tzAbbr = (ts, tz) => dtf('en-US', { timeZoneName: 'short' }, tz).formatToParts(ts * 1000).find(p => p.type === 'timeZoneName')?.value || '';
+const splitTime = (ts, tz) => {
+  const parts = dtf(undefined, { hour: 'numeric', minute: '2-digit' }, tz).formatToParts(ts * 1000);
   const main = parts.filter(p => p.type !== 'dayPeriod').map(p => p.value).join('').trim();
   const period = parts.find(p => p.type === 'dayPeriod')?.value || '';
   return { main, period };
@@ -225,15 +258,17 @@ $('#locateBtn').addEventListener('click', () => {
 // ===================================================================
 const departInput = $('#departInput');
 const pad = n => String(n).padStart(2, '0');
-const toLocalInput = ts => {
-  const d = new Date(ts * 1000);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-const fromLocalInput = v => Math.floor(new Date(v).getTime() / 1000);
+// The field shows wall-clock time at the starting point (the browser's zone until a trip is planned).
+const toLocalInput = ts => tsToWall(ts);
+const fromLocalInput = v => Math.floor(wallToTs(v));
 const nowRounded = () => { const t = Math.floor(Date.now() / 1000); return t - (t % 900) + 900; };
 
+// An exact instant when the time was set by the app (chips, chart, links); null once the user
+// types a time — typed times mean "at the starting point" and are resolved when its zone is known.
+let departAbs = null;
 function setDepart(ts) {
   departInput.value = toLocalInput(ts);
+  departAbs = ts;
   $$('.quick .chip').forEach(c => c.classList.remove('on'));
 }
 function refreshDepartBounds() {
@@ -249,11 +284,18 @@ $$('.quick .chip').forEach(chip => chip.addEventListener('click', () => {
   let ts;
   if (chip.dataset.quick === 'now') ts = nowRounded();
   else if (chip.dataset.quick === '1h') ts = nowRounded() + 3600;
-  else { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0); ts = d.getTime() / 1000; }
+  else {
+    // "Tomorrow 8 AM" is a wall-clock time at the starting point.
+    departInput.value = `${ymd(Date.now() / 1000 + 86400)}T08:00`;
+    departAbs = null;
+    $$('.quick .chip').forEach(c => c.classList.remove('on'));
+    chip.classList.add('on');
+    return;
+  }
   setDepart(ts);
   chip.classList.add('on');
 }));
-departInput.addEventListener('input', () => $$('.quick .chip').forEach(c => c.classList.remove('on')));
+departInput.addEventListener('input', () => { departAbs = null; $$('.quick .chip').forEach(c => c.classList.remove('on')); });
 
 // ===================================================================
 // Samples & recents
@@ -314,12 +356,12 @@ $('#planner').addEventListener('submit', async e => {
       showError('Start and destination are the same place.');
       return;
     }
-    let depart = fromLocalInput(departInput.value);
+    const wall = departAbs == null ? departInput.value : null;
+    let depart = departAbs ?? fromLocalInput(departInput.value);
     if (!Number.isFinite(depart)) depart = nowRounded();
     const now = Date.now() / 1000;
-    if (depart < now - 3600) { depart = nowRounded(); setDepart(depart); toast('Departure was in the past — using now.'); }
-    if (depart > now + 7 * 86400) { showError('Forecasts reach about a week out. Pick a departure within 7 days.'); return; }
-    plan(from, to, depart);
+    if (depart > now + 7 * 86400 + 86400) { showError('Forecasts reach about a week out. Pick a departure within 7 days.'); return; }
+    plan(from, to, depart, { wall });
   } catch (err) {
     showError(err.kind === 'input' ? err.message : 'Place search is unavailable right now. Please try again.');
   } finally {
@@ -363,12 +405,12 @@ function showPlanError(title, text) {
   setPhase('error');
 }
 
-async function plan(from, to, depart, { route = 0, breaks = breaksPref } = {}) {
+async function plan(from, to, depart, { route = 0, breaks = breaksPref, wall = null } = {}) {
   runCtrl?.abort();
   const ctrl = new AbortController();
   runCtrl = ctrl;
   const { signal } = ctrl;
-  lastPlan = [from, to, depart, { route, breaks }];
+  lastPlan = [from, to, depart, { route, breaks, wall }];
   // Safety net: never leave the spinner up indefinitely.
   const watchdog = setTimeout(() => {
     if (runCtrl === ctrl && els.results.dataset.phase === 'loading') {
@@ -406,7 +448,16 @@ async function plan(from, to, depart, { route = 0, breaks = breaksPref } = {}) {
     options[active].names = names;
     if (signal.aborted) return;
 
+    // A typed departure means that time on the clock at the starting point.
+    const tz0 = options[active].forecasts[0]?.tz || null;
+    if (wall) {
+      const t = wallToTs(wall, tz0 || undefined);
+      if (Number.isFinite(t)) depart = t;
+    }
+    if (depart < Date.now() / 1000 - 3600) { depart = nowRounded(); toast('Departure was in the past — using now.'); }
+    tripTz = tz0;
     trip = { from, to, options, active, depart, breaks: BREAKS[breaks] ? breaks : 'off' };
+    setDepart(depart);
     track('plan');
     rememberTrip(from, to);
     writeURL();
@@ -459,7 +510,7 @@ async function fetchAlerts(options, signal) {
   options.forEach(o => {
     o.alerts = o.points.map(() => []);
     o.points.forEach((p, i) => {
-      const key = `${p.lat.toFixed(1)},${p.lon.toFixed(1)}`;
+      const key = `${Math.round(p.lat * 4) / 4},${Math.round(p.lon * 4) / 4}`; // ~25 km cells
       if (!cells.has(key)) cells.set(key, { p, hits: [] });
       cells.get(key).hits.push([o, i]);
     });
@@ -507,7 +558,12 @@ function render({ animate = false, fresh = false } = {}) {
   const { from, to, depart } = trip;
   const v = view();
   const { o, evald } = v;
-  const stops = evald.stops.map((s, k) => ({ ...s, place: o.names?.[k] }));
+  const stops = evald.stops.map((s, k) => ({ ...s, place: o.names?.[k], tz: o.forecasts[k]?.tz || tripTz || undefined }));
+  // Say which zone a time is in whenever it could be misread: the trip crosses zones, or it
+  // isn't in the viewer's own zone.
+  const abbrs = stops.map(s => tzAbbr(s.eta, s.tz));
+  trip.showTz = new Set(abbrs).size > 1 || abbrs[0] !== tzAbbr(stops[0].eta, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  stops.forEach((s, k) => { s.abbr = abbrs[k]; });
   const nowHour = Math.floor(Date.now() / 3600000) * 3600;
   const options = scan(v.points, o.forecasts, nowHour, 72, v.duration, o.alerts);
   const best = options.reduce((a, b) => (b.score != null && (a == null || b.score > a.score) ? b : a), null);
@@ -520,8 +576,11 @@ function render({ animate = false, fresh = false } = {}) {
   const mins = Math.round(v.duration / 60);
   const nb = v.breaks.length;
   $('#statTime').innerHTML = `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, '0')}<small>${nb ? `incl. ${nb} break${nb > 1 ? 's' : ''}` : 'hrs : min'}</small>`;
-  $('#statLeave').innerHTML = `${esc(fmt.time(depart))}<small>${esc(fmt.day(depart))}</small>`;
-  $('#statArrive').innerHTML = `${esc(fmt.time(depart + v.duration))}<small>${esc(fmt.day(depart + v.duration))}</small>`;
+  const endStop = stops[stops.length - 1];
+  const zl = a => (trip.showTz && a ? ` · ${a}` : '');
+  $('#statLeave').innerHTML = `${esc(fmt.time(depart))}<small>${esc(fmt.day(depart) + zl(abbrs[0]))}</small>`;
+  $('#statArrive').innerHTML = `${esc(fmt.time(depart + v.duration, endStop.tz))}<small>${esc(fmt.day(depart + v.duration, endStop.tz) + zl(endStop.abbr))}</small>`;
+  $('#tzNote').hidden = !trip.showTz;
   $$('#breaksSeg .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.breaks === trip.breaks)));
 
   const alts = renderRoutes();
@@ -544,7 +603,7 @@ let lastRender = null;
 function renderStrip(stops) {
   $('#strip').innerHTML = stops.map((s, k) => `
     <button type="button" class="strip-card" data-k="${k}" style="--c:var(${s.c ? CAT_VAR[s.c.cat] : '--ink-3'})">
-      <span class="sc-time">${esc(fmt.time(s.eta))}</span>
+      <span class="sc-time">${esc(fmt.time(s.eta, s.tz))}</span>
       <span class="sc-icon">${s.c ? weatherIcon(s.c.cat, s.c.isDay, { size: 40 }) : ''}</span>
       <span class="sc-temp">${s.c ? fmt.temp(s.c.temp) : '—'}</span>
       <span class="sc-name">${esc(placeLabel(s))}</span>
@@ -581,7 +640,7 @@ function updateHero(stops) {
     const s = reps[i];
     const text = g.querySelector('text'), rect = g.querySelector('rect');
     const what = s.h >= 0.3 && s.why ? s.why : fmt.temp(s.c.temp);
-    text.textContent = `${fmt.time(s.eta)} · ${shortName(s)} · ${what}`;
+    text.textContent = `${fmt.time(s.eta, s.tz)} · ${shortName(s)} · ${what}`;
     const w = Math.max(88, text.getComputedTextLength() + 30);
     const cx = Number(text.getAttribute('x'));
     rect.setAttribute('width', w.toFixed(0));
@@ -652,7 +711,7 @@ function renderVerdict(evald, stops, best, animate, alts = []) {
   let text;
   const known = stops.filter(s => s.c);
   const w = known.length ? known.reduce((a, b) => (b.h > a.h ? b : a)) : null;
-  const where = w ? `near ${placeLabel(w)} around ${fmt.time(w.eta)}` : '';
+  const where = w ? `near ${placeLabel(w)} around ${fmt.time(w.eta, w.tz)}` : '';
   if (score == null) {
     text = 'This trip runs past the edge of the available forecast. Try an earlier departure.';
   } else if (b === 'good') {
@@ -673,11 +732,41 @@ function renderVerdict(evald, stops, best, animate, alts = []) {
   if (evald.coverage < 1 && score != null) text += ' (Later stops are past the forecast horizon.)';
   $('#verdictText').textContent = text;
 
+  renderWhy(score, known, w);
+
   const target = score ?? 0;
   ring.style.strokeDashoffset = String(100 - target);
   countUp(num, target, animate && !reduceMotion ? 900 : 0);
 }
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * "Why 77?" — the score is 100 minus two penalties (see model.js: 62% roughest point, 38% average):
+ * how bad the single worst stretch is, and how rough the drive is on average.
+ */
+function renderWhy(score, known, worst) {
+  const box = $('#why');
+  if (score == null || !known.length) { box.hidden = true; return; }
+  box.hidden = false;
+  $('#whySummary').textContent = `Why ${score}?`;
+  const lost = 100 - score;
+  const peak = Math.min(lost, Math.round(62 * worst.h));
+  const rest = lost - peak;
+  const rows = [];
+  if (peak > 0) {
+    rows.push([`−${peak}`, 'Roughest point', `${cap(worst.why || worst.c.text.toLowerCase())} near ${placeLabel(worst)} around ${fmt.time(worst.eta, worst.tz)}.`]);
+  }
+  if (rest > 0) {
+    const others = known.filter(s => s !== worst && s.h >= 0.15).sort((a, b) => b.h - a.h).slice(0, 2)
+      .map(s => `${s.why || s.c.text.toLowerCase()} near ${placeLabel(s)}`);
+    rows.push([`−${rest}`, 'The rest of the drive', others.length
+      ? `Conditions averaged over all ${known.length} checkpoints, including ${others.join(' and ')}.`
+      : `Conditions averaged over all ${known.length} checkpoints.`]);
+  }
+  if (!rows.length) rows.push(['−0', 'Nothing to subtract', `Calm at all ${known.length} checkpoints when you pass them.`]);
+  $('#whyList').innerHTML = rows.map(([pts, title, text]) =>
+    `<li><b>${esc(pts)}</b><span><strong>${esc(title)}</strong>${esc(text)}</span></li>`).join('');
+}
 
 function countUp(el, to, ms) {
   cancelAnimationFrame(el._raf);
@@ -709,8 +798,8 @@ function renderOptimizer(options, best, depart) {
     const sel = o.dep === depHour;
     const isBest = best && o.dep === best.dep;
     const h = o.score == null ? 4 : Math.max(6, o.score);
-    const d = new Date(o.dep * 1000);
-    const night = d.getHours() < 6 || d.getHours() >= 21;
+    const hr0 = hourOf(o.dep);
+    const night = hr0 < 6 || hr0 >= 21;
     return `<button type="button" role="option" class="bar ${sel ? 'sel' : ''} ${isBest ? 'best' : ''} ${night ? 'night' : ''}" data-i="${i}" data-band="${b}"
       aria-selected="${sel}" tabindex="${sel || (i === 0 && !options.some(x => x.dep === depHour)) ? 0 : -1}"
       aria-label="Leave ${fmt.dayHour(o.dep)}, road score ${o.score ?? 'unknown'}${isBest ? ', best' : ''}"
@@ -720,8 +809,7 @@ function renderOptimizer(options, best, depart) {
   // Axis labels: each midnight + every 6 h.
   const n = options.length;
   axis.innerHTML = options.map((o, i) => {
-    const d = new Date(o.dep * 1000);
-    const hr = d.getHours();
+    const hr = hourOf(o.dep);
     if (hr % 12 !== 0 || i === 0 || i > n - 3) return '';
     const left = ((i + 0.5) / n) * 100;
     const label = hr === 0 ? fmt.day(o.dep) : 'Noon';
@@ -795,7 +883,7 @@ function renderAdvice(stops, evald, sun = []) {
   // Same event in several forecast zones -> one card listing every town it touches.
   const byEvent = new Map();
   stops.forEach(s => (s.alerts || []).forEach(a => {
-    const e = byEvent.get(a.event) || { a, places: [], end: 0 };
+    const e = byEvent.get(a.event) || { a, places: [], end: 0, tz: s.tz };
     const name = placeLabel(s);
     if (!e.places.includes(name)) e.places.push(name);
     e.end = Math.max(e.end, a.end);
@@ -803,18 +891,18 @@ function renderAdvice(stops, evald, sun = []) {
   }));
   const rank = { Extreme: 0, Severe: 1, Moderate: 2, Minor: 3 };
   const list = names => (names.length <= 2 ? names.join(' and ') : names.length === 3 ? `${names[0]}, ${names[1]} and ${names[2]}` : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`);
-  [...byEvent.values()].sort((x, y) => (rank[x.a.severity] ?? 4) - (rank[y.a.severity] ?? 4)).slice(0, 3).forEach(({ a, places, end }) => {
+  [...byEvent.values()].sort((x, y) => (rank[x.a.severity] ?? 4) - (rank[y.a.severity] ?? 4)).slice(0, 3).forEach(({ a, places, end, tz }) => {
     const tone = a.severity === 'Extreme' || a.severity === 'Severe' ? 'danger' : a.severity === 'Moderate' ? 'warn' : 'info';
-    const until = Number.isFinite(end) ? ` · in effect until ${fmt.dayTime(end)}` : '';
+    const until = Number.isFinite(end) ? ` · in effect until ${fmt.dayTime(end, tz)}` : '';
     items.push(['alert', tone, a.event, `Official NWS alert near ${list(places)}${until}.`, 'nws']);
   });
 
   const icy = find(s => s.why === 'icy roads' || s.c.cat === 'freezing');
-  if (icy) items.push(['snowflake', 'danger', 'Ice risk', `Freezing temps with moisture near ${placeLabel(icy)} around ${fmt.time(icy.eta)}. Slow down on bridges and overpasses.`]);
+  if (icy) items.push(['snowflake', 'danger', 'Ice risk', `Freezing temps with moisture near ${placeLabel(icy)} around ${fmt.time(icy.eta, icy.tz)}. Slow down on bridges and overpasses.`]);
   const snow = find(s => s.c.cat === 'snow');
   if (snow && !icy) items.push(['snowflake', 'warn', 'Snow on the route', `${snow.c.text} near ${placeLabel(snow)}. Check chain controls before you go.`]);
   const storm = find(s => s.c.cat === 'storm');
-  if (storm) items.push(['bolt', 'danger', 'Thunderstorms', `Storms near ${placeLabel(storm)} around ${fmt.time(storm.eta)}. If you can, wait it out.`]);
+  if (storm) items.push(['bolt', 'danger', 'Thunderstorms', `Storms near ${placeLabel(storm)} around ${fmt.time(storm.eta, storm.tz)}. If you can, wait it out.`]);
   const wet = find(s => ['rain', 'drizzle'].includes(s.c.cat) || s.c.pop >= 50);
   if (wet) items.push(['umbrella', 'info', 'Bring an umbrella', `${wet.c.pop >= 50 && !['rain', 'drizzle'].includes(wet.c.cat) ? `${wet.c.pop}% chance of rain` : wet.c.text} near ${placeLabel(wet)}.`]);
   const fog = find(s => s.c.cat === 'fog' || (s.c.vis != null && s.c.vis < 1500));
@@ -828,8 +916,8 @@ function renderAdvice(stops, evald, sun = []) {
   if (hi >= 33) items.push(['heat', 'warn', 'Hot stretch', `Up to ${fmt.temp(hi)} near ${placeLabel(hiStop)}. Pack water; check your coolant.`]);
   const sunset = sun.find(e => e.kind === 'sunset');
   const sunrise = sun.find(e => e.kind === 'sunrise');
-  if (sunset) items.push(['moon', 'info', `Sunset at ${fmt.time(sunset.t)}`, `You'll lose the light between ${placeLabel(sunset.near)} and ${placeLabel(sunset.next)}. Headlights on, watch for wildlife.`]);
-  if (sunrise) items.push(['sun', 'info', `Sunrise at ${fmt.time(sunrise.t)}`, `Daylight returns between ${placeLabel(sunrise.near)} and ${placeLabel(sunrise.next)}${sunrise.t - trip.depart > 3600 ? ' — the early stretch is in the dark' : ''}.`]);
+  if (sunset) items.push(['moon', 'info', `Sunset at ${fmt.time(sunset.t, sunset.near.tz)}`, `You'll lose the light between ${placeLabel(sunset.near)} and ${placeLabel(sunset.next)}. Headlights on, watch for wildlife.`]);
+  if (sunrise) items.push(['sun', 'info', `Sunrise at ${fmt.time(sunrise.t, sunrise.near.tz)}`, `Daylight returns between ${placeLabel(sunrise.near)} and ${placeLabel(sunrise.next)}${sunrise.t - trip.depart > 3600 ? ' — the early stretch is in the dark' : ''}.`]);
   const dark = sunset || sunrise ? 0 : known.filter(s => !s.c.isDay).length;
   if (dark) items.push(['moon', 'info', dark === known.length ? 'Night drive' : 'Part of it\'s after dark', dark === known.length ? 'The whole drive is after dark. Stay alert and take breaks.' : `About ${Math.round((dark / known.length) * 100)}% of the drive is in the dark.`]);
   const sunny = known.filter(s => s.c.cat === 'clear' && s.c.isDay).length;
@@ -854,7 +942,7 @@ function renderTimeline(stops, animate, breaks = [], route = null, sun = []) {
     return route.cumD[i < 0 ? route.cumD.length - 1 : i];
   };
   const sunRow = (e, idx) => {
-    const t = splitTime(e.t);
+    const t = splitTime(e.t, e.near.tz);
     const up = e.kind === 'sunrise';
     return `<li class="stop stop-break stop-sun ${up ? 'is-rise' : 'is-set'} ${animate ? 'enter' : ''}" style="--i:${idx}">
       <div class="stop-btn" role="note">
@@ -866,7 +954,8 @@ function renderTimeline(stops, animate, breaks = [], route = null, sun = []) {
       </div></li>`;
   };
   const breakRow = (b, idx) => {
-    const t = splitTime(trip.depart + b.at);
+    const at = trip.depart + b.at;
+    const t = splitTime(at, ([...stops].reverse().find(s => s.eta <= at) || stops[0]).tz);
     return `<li class="stop stop-break ${animate ? 'enter' : ''}" style="--i:${idx}">
       <div class="stop-btn" role="note">
         <span class="stop-time"><b>${esc(t.main)}</b><small>${esc(t.period)}</small></span>
@@ -884,15 +973,17 @@ function renderTimeline(stops, animate, breaks = [], route = null, sun = []) {
   ].sort((a, b) => a.at - b.at || a.rank - b.rank);
   $('#timeline').innerHTML = rows.map((r, i) => r.draw(i)).join('');
   function stopRow(s, k, rowIndex) {
-    const t = splitTime(s.eta);
+    const t = splitTime(s.eta, s.tz);
+    // Label the zone at the start, the end, and wherever it changes.
+    const zone = trip.showTz && (k === 0 || k === last || s.abbr !== stops[k - 1].abbr) ? ` ${s.abbr}` : '';
     const c = s.c;
     const role = k === 0 ? 'Start' : k === last ? 'Arrive' : `${fmt.distShort(s.d)} ${fmt.distUnit()}`;
     const sub = [s.place?.detail, role].filter(Boolean).join(' · ');
     const colorVar = c ? CAT_VAR[c.cat] : '--ink-3';
     const flag = s.h >= 0.35 && s.why ? `<span class="stop-flag">${icon('alert')}${esc(s.why)}</span>` : '';
     return `<li class="stop ${k === 0 ? 'is-start' : ''} ${k === last ? 'is-end' : ''} ${animate ? 'enter' : ''}" style="--i:${rowIndex};--c:var(${colorVar})">
-      <button type="button" class="stop-btn" data-k="${k}" aria-label="${esc(placeLabel(s))}, ${esc(fmt.dayTime(s.eta))}${c ? `, ${esc(c.text)}, ${fmt.temp(c.temp)}` : ''}">
-        <span class="stop-time"><b>${esc(t.main)}</b><small>${esc(t.period)}</small></span>
+      <button type="button" class="stop-btn" data-k="${k}" aria-label="${esc(placeLabel(s))}, ${esc(fmt.dayTime(s.eta, s.tz) + zone)}${c ? `, ${esc(c.text)}, ${fmt.temp(c.temp)}` : ''}">
+        <span class="stop-time"><b>${esc(t.main)}</b><small>${esc(t.period + zone)}</small></span>
         <span class="stop-node" aria-hidden="true"></span>
         <span class="stop-icon">${c ? weatherIcon(c.cat, c.isDay, { size: 40 }) : ''}</span>
         <span class="stop-main">
@@ -1092,7 +1183,7 @@ const map = {
           <div class="pop-icon">${c ? weatherIcon(c.cat, c.isDay, { size: 40 }) : ''}</div>
           <div>
             <strong>${esc(placeLabel(s))}</strong>
-            <span>${esc(fmt.dayTime(s.eta))}</span>
+            <span>${esc(fmt.dayTime(s.eta, s.tz))}${trip.showTz ? ` ${esc(s.abbr)}` : ''}</span>
             <span>${c ? `${esc(c.text)} · ${fmt.temp(c.temp)} · ${icon('drop')}${c.pop ?? 0}%` : 'Beyond forecast'}</span>
           </div>
         </div>`);
@@ -1195,14 +1286,14 @@ $('#posterBtn').addEventListener('click', async () => {
     const canvas = await drawPoster({
       from: trip.from.name, to: trip.to.name,
       leaveText: fmt.dayTime(trip.depart),
-      arriveText: fmt.dayTime(trip.depart + v.duration),
+      arriveText: fmt.dayTime(trip.depart + v.duration, stops[stops.length - 1].tz),
       distanceText: fmt.dist(v.o.route.distance),
       durationText: fmt.duration(v.duration),
       score: evald.score, band: band(evald.score),
       title: $('#verdictTitle').textContent, text: $('#verdictText').textContent,
       coords: v.o.route.coords,
       colorStops: stops.map((s, k) => ({ at: k === 0 ? 0 : (stops[k - 1].d + s.d) / 2 / D, color: s.c ? cssVar(CAT_VAR[s.c.cat]) : '#8B8F98' })),
-      stops: stops.map(s => ({ lat: s.lat, lon: s.lon, h: s.h, label: `${fmt.time(s.eta)} ${name(s)}`, temp: s.c ? (s.h >= 0.35 && s.why ? s.why : fmt.temp(s.c.temp)) : '—', color: s.c ? cssVar(CAT_VAR[s.c.cat]) : '#8B8F98', warn: s.h >= 0.35 })),
+      stops: stops.map(s => ({ lat: s.lat, lon: s.lon, h: s.h, label: `${fmt.time(s.eta, s.tz)} ${name(s)}`, temp: s.c ? (s.h >= 0.35 && s.why ? s.why : fmt.temp(s.c.temp)) : '—', color: s.c ? cssVar(CAT_VAR[s.c.cat]) : '#8B8F98', warn: s.h >= 0.35 })),
       url: 'mykolyn.github.io/weather-to-travel-claude',
     });
     const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
