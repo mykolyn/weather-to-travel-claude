@@ -631,6 +631,25 @@ img, svg { display: block; }
 .verdict-title { margin-top: 6px; font: 700 28px/1 var(--font-display); letter-spacing: -.03em; font-variation-settings: 'opsz' 40; }
 .verdict-text { margin-top: 8px; color: var(--ink-2); font-size: 15px; line-height: 1.5; }
 
+/* Why this score */
+.why { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.why summary {
+  display: flex; align-items: center; gap: 8px; padding: 11px 14px; cursor: pointer; list-style: none;
+  font: 600 14px/1 var(--font-ui); color: var(--ink-2);
+}
+.why summary::-webkit-details-marker { display: none; }
+.why summary .ico { color: var(--accent); }
+.why summary::after { content: '+'; margin-left: auto; font: 500 18px/1 var(--font-mono); color: var(--ink-3); }
+.why[open] summary::after { content: '−'; }
+.why summary:hover { color: var(--ink); }
+.why-list { display: grid; gap: 10px; padding: 2px 14px 4px; }
+.why-list li { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: start; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+.why-list b { font: 700 15px/1.4 var(--font-mono); color: var(--ink); }
+.why-list strong { display: block; color: var(--ink); }
+.why-note { padding: 8px 14px 14px; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); }
+#tzNote { margin-top: 20px; }
+#tzNote + .fine { margin-top: 8px; }
+
 /* Blocks */
 .block { margin-top: 28px; }
 .block-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -742,7 +761,7 @@ img, svg { display: block; }
 .stop-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--ink-2); }
 .stop-flag {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px;
-  font: 600 11px/1.4 var(--font-ui); color: var(--b-rough); background: color-mix(in srgb, var(--b-rough) 12%, transparent);
+  font: 600 11px/1.4 var(--font-ui); color: color-mix(in srgb, var(--b-rough) 62%, var(--ink)); background: color-mix(in srgb, var(--b-rough) 12%, transparent);
 }
 .stop-flag .ico { width: 12px; height: 12px; }
 .stop-nums { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }

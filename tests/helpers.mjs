@@ -9,6 +9,7 @@ export const TRIPS = {
   tahoe: '/?from=San+Jose~37.33617~-121.89059~CA&to=South+Lake+Tahoe~38.93324~-119.98435~CA',
   sf: '/?from=San+Jose~37.3382~-121.8863~CA&to=San+Francisco~37.7793~-122.4193~CA',
   noroute: '/?from=Honolulu~21.30694~-157.85833~HI&to=Los+Angeles~34.05223~-118.24368~CA',
+  phoenix: '/?from=Los+Angeles~34.05223~-118.24368~CA&to=Phoenix~33.44838~-112.07404~AZ',
 };
 
 /** A synthetic NWS alert for every point north of `minLat`, in force for the next two days. */

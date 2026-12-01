@@ -13,18 +13,38 @@ export const FORECAST_DAYS = 8;
 // requests through a service worker could leave them hanging.
 const DATA_CACHE = 'wtt-data-v1';
 async function saveAnswer(url, data) {
-  try { await (await caches.open(DATA_CACHE)).put(url, new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } })); } catch { /* storage unavailable */ }
+  try {
+    await (await caches.open(DATA_CACHE)).put(url, new Response(JSON.stringify(data), {
+      headers: { 'Content-Type': 'application/json', 'X-Saved-At': String(Date.now()) },
+    }));
+  } catch { /* storage unavailable */ }
 }
-async function savedAnswer(url) {
-  try { const hit = await (await caches.open(DATA_CACHE)).match(url); return hit ? await hit.json() : null; } catch { return null; }
+/** The saved answer for a URL; with maxAge (ms), only if it is that fresh. */
+async function savedAnswer(url, maxAge) {
+  try {
+    const hit = await (await caches.open(DATA_CACHE)).match(url);
+    if (!hit) return null;
+    if (maxAge != null) {
+      const age = Date.now() - Number(hit.headers.get('X-Saved-At') || 0);
+      if (!(age >= 0 && age <= maxAge)) return null;
+    }
+    return await hit.json();
+  } catch { return null; }
 }
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
 /**
  * fetch JSON with a timeout. A "busy" answer (429/502/503/504) is retried once after a pause.
  * Errors: AbortError only when the caller cancelled; TimeoutError when the server was too slow.
  * With { save: true }, good answers are kept and served back if the network fails.
+ * With { maxAge }, an answer saved that recently is reused without asking again — this keeps
+ * the app light on the free public services (and fast when you re-plan).
  */
 async function getJSON(url, opts = {}) {
+  if (opts.maxAge) {
+    const fresh = await savedAnswer(url, opts.maxAge);
+    if (fresh) return fresh;
+  }
   try {
     let data;
     try {
@@ -123,7 +143,7 @@ export async function searchPlaces(q, { signal, near } = {}) {
 export async function reversePlace(lat, lon, { signal } = {}) {
   const lookup = async radius => {
     const params = new URLSearchParams({ lat: lat.toFixed(4), lon: lon.toFixed(4), limit: '1', lang: 'en', layer: 'city', radius: String(radius) });
-    const data = await getJSON(`${PHOTON}/reverse?${params}`, { signal, timeout: 8000, save: true });
+    const data = await getJSON(`${PHOTON}/reverse?${params}`, { signal, timeout: 8000, save: true, maxAge: 30 * DAY });
     const p = data.features?.[0]?.properties;
     return p?.name ? { name: p.name, detail: region(p) } : null;
   };
@@ -186,7 +206,7 @@ export async function getRoutes(a, b, { signal } = {}) {
   let data;
   for (const base of ROUTERS) {
     try {
-      data = await getJSON(base + query, { signal, timeout: 15000, save: true });
+      data = await getJSON(base + query, { signal, timeout: 15000, save: true, maxAge: 6 * HOUR });
       break;
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -216,7 +236,7 @@ const NWS = 'https://api.weather.gov/alerts/active';
 export async function getAlerts(lat, lon, { signal } = {}) {
   if (lon > -60 || lon < -180 || lat < 17 || lat > 72) return [];
   try {
-    const data = await getJSON(`${NWS}?point=${lat.toFixed(3)},${lon.toFixed(3)}`, { signal, timeout: 8000, save: true });
+    const data = await getJSON(`${NWS}?point=${lat.toFixed(3)},${lon.toFixed(3)}`, { signal, timeout: 8000, save: true, maxAge: 10 * MIN });
     return (data.features || []).map(f => {
       const p = f.properties;
       return {
@@ -249,11 +269,11 @@ export async function getForecasts(points, { signal } = {}) {
     daily: 'sunrise,sunset',
     forecast_days: String(FORECAST_DAYS),
     timeformat: 'unixtime',
-    timezone: 'GMT',
+    timezone: 'auto', // each point reports its own time zone; timestamps stay absolute (unix)
   });
   let data;
   try {
-    data = await getJSON(`${METEO}?${params}`, { signal, timeout: 30000, save: true });
+    data = await getJSON(`${METEO}?${params}`, { signal, timeout: 30000, save: true, maxAge: 20 * MIN });
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     const reason = err.body?.reason || '';
@@ -283,6 +303,7 @@ export async function getForecasts(points, { signal } = {}) {
       gust: h.wind_gusts_10m,
       vis: h.visibility,
       isDay: h.is_day,
+      tz: d.timezone || null,
       // Sun events as a flat, time-sorted list.
       sun: d.daily ? [
         ...(d.daily.sunrise || []).map(t => ({ t, kind: 'sunrise' })),

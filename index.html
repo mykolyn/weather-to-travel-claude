@@ -9,6 +9,13 @@
   <meta name="theme-color" content="#0D1016" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="Weather to Travel">
   <meta property="og:description" content="The forecast for your whole drive — town by town, hour by hour.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://mykolyn.github.io/weather-to-travel-claude/">
+  <meta property="og:image" content="https://mykolyn.github.io/weather-to-travel-claude/assets/img/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Weather to Travel: an isometric pen drawing of a road crossing sun, cloud and rain.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
@@ -255,6 +262,12 @@
               </div>
             </article>
 
+            <details class="why" id="why" hidden>
+              <summary><svg class="ico"><use href="#i-spark"/></svg><span id="whySummary">Why this score?</span></summary>
+              <ul class="why-list" id="whyList"></ul>
+              <p class="why-note">Starts at 100. At every checkpoint we look at rain and snow, ice (freezing temperatures with moisture), fog and visibility, wind gusts and official alerts — for the hour you'll be there.</p>
+            </details>
+
             <section class="block" aria-labelledby="optTitle">
               <div class="block-head">
                 <h3 id="optTitle" class="block-title"><svg class="ico"><use href="#i-clock"/></svg>When to leave</h3>
@@ -286,6 +299,7 @@
               <ol class="timeline" id="timeline"></ol>
             </section>
 
+            <p class="fine" id="tzNote" hidden>Times are local to each place. A zone label marks where the clock changes.</p>
             <p class="fine">Forecasts from Open-Meteo, official alerts from the US National Weather Service, routing by OSRM, places from OpenStreetMap via Photon. Drive times exclude stops and traffic — always check local road conditions before you go.</p>
           </div>
         </div>

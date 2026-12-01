@@ -15,6 +15,8 @@ A ground-up rebuild of the original [Weather-to-travel](https://github.com/mykol
 - **Sunrise & sunset.** The timeline marks where on the road you'll lose (or regain) the light.
 - **Trip posters.** One tap renders a shareable 1080×1350 image of the drive in the site's isometric pen style.
 - **Works offline.** It's an installable web app. Any trip you've opened still loads with no signal, using the last good forecast.
+- **Local times.** Every time is shown in the local time of the place it refers to, with a zone label where the clock changes (Los Angeles → Phoenix arrives in MST). A typed departure means that time at the starting point.
+- **"Why this score?"** An expandable breakdown shows what was subtracted from 100: the roughest point, and average conditions over the rest of the drive.
 - **Heads-up and packing.** Ice risk, storms, crosswinds, big temperature swings, night driving, "bring a jacket", and so on.
 - **Live map.** The route is coloured by the weather along each stretch, with temperature pins and popups. The map is linked to the timeline in both directions.
 - **Shareable links.** Every plan is encoded in the URL.
@@ -43,6 +45,7 @@ The original app hard-coded Google and OpenWeather keys and relied on the now-de
 
 - Routing falls back from the public OSRM server to the FOSSGIS mirror (`routing.openstreetmap.de`). Place search falls back from Photon to Open-Meteo geocoding.
 - **Performance:** the hero drawing is split into still and moving layers, and the moving ones get their own compositor layers. The scene pauses off-screen or in a background tab, and its ambient detail settles after 12 s without interaction. Weather icons animate only on hover. An idle page uses about 1–2% of the main thread, and a test fails if anything starts looping in the background.
+- **Light on the free services:** recent answers are reused instead of asked for again (forecasts 20 min, alerts 10 min, routes 6 h, town names 30 days), so re-planning a trip makes no new forecast or route requests.
 - Requests have time limits. A slow or failed service always ends in a clear message with **Try again**, never an endless spinner. A 45-second safety net backs this up.
 - The page keeps the last good answer for each request, so trips you've opened work offline. `sw.js` caches the app's files and map tiles but deliberately doesn't relay live API calls (on iOS Safari that could leave requests hanging).
 
@@ -58,15 +61,18 @@ npm test
 
 They run on every push and pull request (`.github/workflows/pages.yml`), and the site only deploys when they pass. To refresh the fixtures, run `npm run serve` in one terminal and `npm run test:record` in another.
 
-## Analytics (optional)
+## Analytics (visitor tracking)
 
-Privacy-friendly [GoatCounter](https://www.goatcounter.com/) support is built in but off. Create a free GoatCounter site, then put its code in `index.html`:
+Privacy-friendly [GoatCounter](https://www.goatcounter.com/) is built in. It uses no cookies, collects no personal data and needs no consent banner. It stays off until a site code is set.
 
-```html
-<meta name="wtt-goatcounter" content="your-code">
-```
+1. Create a free account at goatcounter.com and pick a code, e.g. `weathertotravel`. Your dashboard will be `https://weathertotravel.goatcounter.com`.
+2. Put the code in **both** `index.html` and `case-study.html`:
+   ```html
+   <meta name="wtt-goatcounter" content="weathertotravel">
+   ```
+3. Push to `main`. The deploy picks it up.
 
-It counts page views plus a few events (plan, switch route, breaks, poster). It sets no cookies and collects no personal data.
+What gets counted: page views (by page only), referrers, rough location, browser and screen size, plus product events: `plan`, `switch-route`, `breaks-*`, `poster` and `opened-shared-link`. Trip links contain the places people search for, so only the page path is ever sent, never the query string (`assets/js/analytics.js`; covered by `tests/analytics.spec.mjs`).
 
 ## Case study
 

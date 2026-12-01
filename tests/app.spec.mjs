@@ -177,3 +177,61 @@ test('an idle results page is not animating anything (keeps laptops cool)', asyn
     .map(a => `${a.animationName} on ${a.effect.target?.getAttribute?.('class') || a.effect.target?.tagName}`));
   expect(running).toEqual([]);
 });
+
+test.describe('time zones', () => {
+  test('a trip across zones shows local time at each end, labelled', async ({ page }) => {
+    await openTrip(page, TRIPS.phoenix);
+    await expect(page.locator('#statLeave')).toContainText('PST');
+    await expect(page.locator('#statArrive')).toContainText('MST');
+    await expect(page.locator('#tzNote')).toBeVisible();
+    await expect(page.locator('#timeline .stop.is-end .stop-time')).toContainText('MST');
+    // Arrival clock time = leave + drive + the 1 h zone change.
+    const mins = t => { const m = t.match(/(\d+):(\d+)\s*(AM|PM)/); return (Number(m[1]) % 12 + (m[3] === 'PM' ? 12 : 0)) * 60 + Number(m[2]); };
+    const leave = mins(await page.locator('#statLeave').innerText());
+    const arrive = mins(await page.locator('#statArrive').innerText());
+    const [h, m] = (await page.locator('#statTime').innerText()).match(/(\d+):(\d+)/).slice(1).map(Number);
+    expect(((arrive - leave - (h * 60 + m)) % 1440 + 1440) % 1440).toBe(60);
+  });
+
+  test('a same-zone trip viewed from home needs no zone labels', async ({ page }) => {
+    await openTrip(page, TRIPS.sf);
+    await expect(page.locator('#tzNote')).toBeHidden();
+    await expect(page.locator('#statLeave')).not.toContainText('PST');
+  });
+
+  test.describe('viewer in another zone', () => {
+    test.use({ timezoneId: 'America/New_York' });
+    test('a typed departure means that time at the starting point', async ({ page }) => {
+      await page.goto('/');
+      await page.locator('.samples .chip[data-sample="0"]').click();
+      await expect(page.locator('#trip')).toBeVisible();
+      await expect(page.locator('#statLeave')).toContainText('PST');
+      // Type 8:00 AM tomorrow: that's 8 AM in San Jose, not in New York.
+      await page.locator('.chip[data-quick="tom8"]').click();
+      await page.locator('#submitBtn').click();
+      await expect(page.locator('#statLeave')).toContainText('8:00 AM');
+      await expect(page.locator('#statLeave')).toContainText('Tomorrow · PST');
+    });
+  });
+});
+
+test('"Why this score?" adds up to the score', async ({ page }) => {
+  await openTrip(page, TRIPS.tahoe);
+  const score = Number(await page.locator('#scoreNum').innerText());
+  await expect(page.locator('#whySummary')).toHaveText(`Why ${score}?`);
+  await page.locator('#why summary').click();
+  const pts = await page.locator('#whyList b').allInnerTexts();
+  expect(100 - pts.reduce((a, t) => a + Number(t.replace('−', '')), 0)).toBe(score);
+});
+
+test('re-planning the same trip reuses recent answers instead of asking again', async ({ page }) => {
+  let forecasts = 0, routes = 0;
+  page.on('request', r => { if (/api\.open-meteo\.com/.test(r.url())) forecasts++; if (/router\.project-osrm\.org/.test(r.url())) routes++; });
+  await openTrip(page, TRIPS.sf);
+  expect([forecasts, routes]).toEqual([1, 1]);
+  await page.locator('#editBtn').click();
+  await page.locator('#submitBtn').click();
+  await expect(page.locator('#trip')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect([forecasts, routes]).toEqual([1, 1]);
+});
