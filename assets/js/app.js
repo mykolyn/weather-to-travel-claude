@@ -428,15 +428,7 @@ async function plan(from, to, depart, { route = 0, breaks = breaksPref, wall = n
   requestAnimationFrame(() => els.results.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' }));
 
   try {
-    const routes = await getRoutes(from, to, { signal });
-    const options = routes.map(r => ({ route: r, points: sampleRoute(r), names: null, alerts: [] }));
-
-    // One forecast request covers every checkpoint on every route.
-    setStep('sky');
-    const all = options.flatMap(o => o.points);
-    const fcs = await getForecasts(all, { signal });
-    let k = 0;
-    options.forEach(o => { o.forecasts = fcs.slice(k, k + o.points.length); k += o.points.length; });
+    const options = await loadOptions(from, to, signal, () => setStep('sky'));
 
     // Town names for the chosen route + official alerts for all routes, in parallel.
     setStep('names');
@@ -482,6 +474,18 @@ async function plan(from, to, depart, { route = 0, breaks = breaksPref, wall = n
   } finally {
     clearTimeout(watchdog);
   }
+}
+
+/** Routes + forecasts for a trip (no town names or alerts yet). */
+async function loadOptions(from, to, signal, onRoutes) {
+  const routes = await getRoutes(from, to, { signal });
+  const options = routes.map(r => ({ route: r, points: sampleRoute(r), names: null, alerts: [] }));
+  onRoutes?.();
+  // One forecast request covers every checkpoint on every route.
+  const fcs = await getForecasts(options.flatMap(o => o.points), { signal });
+  let k = 0;
+  options.forEach(o => { o.forecasts = fcs.slice(k, k + o.points.length); k += o.points.length; });
+  return options;
 }
 
 /** Run async jobs with limited concurrency, giving up (keeping partial results) after `ms`. */
@@ -584,7 +588,8 @@ function render({ animate = false, fresh = false } = {}) {
   $$('#breaksSeg .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.breaks === trip.breaks)));
 
   const alts = renderRoutes();
-  renderVerdict(evald, stops, best, animate, alts);
+  renderVerdict(evald, stops, best, animate, alts, options);
+  syncSaveButton();
   renderOptimizer(options, best, depart);
   renderAdvice(stops, evald, sunEvents(stops, o.forecasts));
   renderTimeline(stops, animate, v.breaks, o.route, sunEvents(stops, o.forecasts));
@@ -697,46 +702,96 @@ function placeLabel(s) {
   return s.place?.name || `mile ${fmt.distShort(s.d)}`;
 }
 
-function renderVerdict(evald, stops, best, animate, alts = []) {
+/** How much to trust a forecast, by how far ahead the drive ends. */
+function confidence(endTs) {
+  const h = (endTs - Date.now() / 1000) / 3600;
+  if (h <= 36) return ['high', 'Forecast confidence: high'];
+  if (h <= 84) return ['medium', 'Forecast confidence: medium · check again the day before'];
+  return ['low', 'Forecast confidence: low · this far out, expect it to change'];
+}
+
+/**
+ * The answer first: go as planned, leave at a better time, or take the other road.
+ * The score and its explanation back the call up rather than leading.
+ */
+function renderVerdict(evald, stops, best, animate, alts = [], options = []) {
   const score = evald.score;
   const b = band(score);
   const v = $('#verdict');
   v.dataset.band = b;
-  const ring = $('#ringFill');
-  const num = $('#scoreNum');
-
   const titles = { good: 'Clear run', fair: 'Mostly smooth', mixed: 'Mixed bag', rough: 'Rough ride', none: 'Beyond the forecast' };
-  $('#verdictTitle').textContent = titles[b];
+  v.dataset.bandTitle = titles[b];
 
-  let text;
   const known = stops.filter(s => s.c);
   const w = known.length ? known.reduce((a, b) => (b.h > a.h ? b : a)) : null;
   const where = w ? `near ${placeLabel(w)} around ${fmt.time(w.eta, w.tz)}` : '';
-  if (score == null) {
-    text = 'This trip runs past the edge of the available forecast. Try an earlier departure.';
-  } else if (b === 'good') {
-    text = w?.why ? `Easy going — just a touch of ${w.why} ${where}.` : 'Dry roads and easy skies the whole way. Enjoy the drive.';
-  } else if (b === 'fair') {
-    text = `Watch for ${w.why || 'changing conditions'} ${where}. Nothing that should stop you.`;
-  } else if (b === 'mixed') {
-    text = `Expect ${w.why || 'unsettled weather'} ${where}. Build in extra time.`;
-  } else {
-    text = `${cap(w.why || 'rough weather')} ${where}. Consider a different departure.`;
-  }
-  if (best && score != null && best.score - score >= 8 && Math.abs(best.dep - trip.depart) >= 3600) {
-    text += ` Leaving ${fmt.dayHour(best.dep).replace('Today ', 'today at ').replace('Tomorrow ', 'tomorrow at ')} scores ${best.score}.`;
-  }
-  const better = alts.filter(r => r.i !== trip.active && r.score != null && score != null && r.score - score >= 8)
+  let text;
+  if (score == null) text = 'This trip runs past the edge of the available forecast. Try an earlier departure.';
+  else if (b === 'good') text = w?.why ? `Easy going, with just a touch of ${w.why} ${where}.` : 'Dry roads and easy skies the whole way.';
+  else if (b === 'fair') text = `Watch for ${w.why || 'changing conditions'} ${where}.`;
+  else if (b === 'mixed') text = `Expect ${w.why || 'unsettled weather'} ${where}.`;
+  else text = `${cap(w.why || 'rough weather')} ${where}.`;
+
+  // Candidates that would clearly improve the drive (8+ points).
+  const route = alts.filter(r => r.i !== trip.active && r.score != null && score != null && r.score - score >= 8)
     .sort((a, b) => b.score - a.score)[0];
-  if (better) text += ` Going ${better.o.route.label} scores ${better.score}.`;
+  let time = null;
+  if (score != null && best && best.score - score >= 8) {
+    // The nearest hour to the plan that is good enough — not a perfect one two days away.
+    const target = Math.max(score + 8, Math.min(best.score, 85));
+    time = options.filter(o => o.score != null && o.score >= target && Math.abs(o.dep - trip.depart) >= 3600)
+      .sort((a, b) => Math.abs(a.dep - trip.depart) - Math.abs(b.dep - trip.depart))[0] || null;
+  }
+
+  let title, action = null;
+  if (score == null) {
+    title = 'Beyond the forecast';
+  } else if (route && (!time || route.score >= time.score)) {
+    title = `Go ${route.o.route.label}`;
+    text += ` The ${route.o.route.label.replace(/^via /, '')} route scores ${route.score} instead of ${score}, leaving at the same time.`;
+    action = [`Switch to ${route.o.route.label.replace(/^via /, '')}`, () => switchRoute(route.i)];
+  } else if (time) {
+    const dh = Math.round((time.dep - trip.depart) / 3600);
+    const when = fmt.dayHour(time.dep).replace('Today ', 'today at ').replace('Tomorrow ', 'tomorrow at ').replace(/^(\w{3}) (\d)/, '$1 at $2');
+    title = Math.abs(dh) <= 6
+      ? `Leave ${Math.abs(dh)} hour${Math.abs(dh) === 1 ? '' : 's'} ${dh > 0 ? 'later' : 'earlier'}`
+      : `Leave ${when}`;
+    text += ` Leaving ${when} scores ${time.score} instead of ${score}.`;
+    action = [`Switch to ${fmt.dayHour(time.dep)}`, () => changeDeparture(time.dep)];
+  } else if (score >= 85) {
+    title = 'Good to go';
+  } else if (score >= 65) {
+    title = 'Go, with one thing to watch';
+  } else if (score >= 45) {
+    title = 'Go, but allow extra time';
+    text += ' No clearly better time or route in the next 72 hours.';
+  } else {
+    title = 'Rough any time soon';
+    text += ' Nothing clearly better in the next 72 hours. If you can, wait for the forecast to change.';
+  }
   if (evald.coverage < 1 && score != null) text += ' (Later stops are past the forecast horizon.)';
+  $('#verdictTitle').textContent = title;
   $('#verdictText').textContent = text;
+
+  const btn = $('#decisionBtn');
+  btn.hidden = !action;
+  if (action) {
+    $('#decisionBtnLabel').textContent = action[0];
+    btn.onclick = () => { track('decision-accepted'); action[1](); };
+  }
+
+  $('#bandPill').textContent = score == null ? titles[b] : `${titles[b]} · ${score}/100`;
+  const conf = $('#confPill');
+  const [level, label] = confidence(stops[stops.length - 1].eta);
+  conf.textContent = label;
+  conf.dataset.level = level;
+  conf.hidden = score == null;
 
   renderWhy(score, known, w);
 
   const target = score ?? 0;
-  ring.style.strokeDashoffset = String(100 - target);
-  countUp(num, target, animate && !reduceMotion ? 900 : 0);
+  $('#ringFill').style.strokeDashoffset = String(100 - target);
+  countUp($('#scoreNum'), target, animate && !reduceMotion ? 900 : 0);
 }
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -798,9 +853,10 @@ function renderOptimizer(options, best, depart) {
     const sel = o.dep === depHour;
     const isBest = best && o.dep === best.dep;
     const h = o.score == null ? 4 : Math.max(6, o.score);
+    const far = o.dep - Date.now() / 1000 > 48 * 3600;
     const hr0 = hourOf(o.dep);
     const night = hr0 < 6 || hr0 >= 21;
-    return `<button type="button" role="option" class="bar ${sel ? 'sel' : ''} ${isBest ? 'best' : ''} ${night ? 'night' : ''}" data-i="${i}" data-band="${b}"
+    return `<button type="button" role="option" class="bar ${sel ? 'sel' : ''} ${isBest ? 'best' : ''} ${night ? 'night' : ''} ${far ? 'far' : ''}" data-i="${i}" data-band="${b}"
       aria-selected="${sel}" tabindex="${sel || (i === 0 && !options.some(x => x.dep === depHour)) ? 0 : -1}"
       aria-label="Leave ${fmt.dayHour(o.dep)}, road score ${o.score ?? 'unknown'}${isBest ? ', best' : ''}"
       style="--h:${h}%"><span></span></button>`;
@@ -816,7 +872,7 @@ function renderOptimizer(options, best, depart) {
     return `<span class="${hr === 0 ? 'day' : ''}" style="left:${left}%">${label}</span>`;
   }).join('');
 
-  $('#optNote').textContent = 'Next 72 hours · tap a bar to re-plan';
+  $('#optNote').textContent = 'Next 72 hours · tap a bar to re-plan · striped = less certain';
   const bestBtn = $('#bestBtn');
   if (best && best.dep !== depHour) {
     bestBtn.hidden = false;
@@ -1290,7 +1346,7 @@ $('#posterBtn').addEventListener('click', async () => {
       distanceText: fmt.dist(v.o.route.distance),
       durationText: fmt.duration(v.duration),
       score: evald.score, band: band(evald.score),
-      title: $('#verdictTitle').textContent, text: $('#verdictText').textContent,
+      title: $('#verdict').dataset.bandTitle || '', text: $('#verdictText').textContent,
       coords: v.o.route.coords,
       colorStops: stops.map((s, k) => ({ at: k === 0 ? 0 : (stops[k - 1].d + s.d) / 2 / D, color: s.c ? cssVar(CAT_VAR[s.c.cat]) : '#8B8F98' })),
       stops: stops.map(s => ({ lat: s.lat, lon: s.lon, h: s.h, label: `${fmt.time(s.eta, s.tz)} ${name(s)}`, temp: s.c ? (s.h >= 0.35 && s.why ? s.why : fmt.temp(s.c.temp)) : '—', color: s.c ? cssVar(CAT_VAR[s.c.cat]) : '#8B8F98', warn: s.h >= 0.35 })),
@@ -1316,6 +1372,119 @@ $('#posterBtn').addEventListener('click', async () => {
 });
 $('#posterClose').addEventListener('click', () => posterDialog.close());
 posterDialog.addEventListener('click', e => { if (e.target === posterDialog) posterDialog.close(); });
+
+// ===================================================================
+// Saved drives: keep a plan, and see on your next visit whether its forecast changed
+// ===================================================================
+const SAVED_KEY = 'wtt-saved';
+const savedId = t => `${t.from.name}|${t.to.name}|${Math.floor(t.depart / 3600)}`;
+const getSaved = () => store.get(SAVED_KEY, []).filter(t => t?.from && t?.to && t.depart > Date.now() / 1000 - 3 * 3600);
+const setSaved = list => { store.set(SAVED_KEY, list.slice(0, 5)); renderSaved(); };
+const tripLink = t => {
+  const p = new URLSearchParams({ from: encPlace(t.from), to: encPlace(t.to), leave: String(t.depart) });
+  if (t.route) p.set('route', String(t.route));
+  if (t.breaks && t.breaks !== 'off') p.set('breaks', t.breaks);
+  return `${location.origin}${location.pathname}?${p}`;
+};
+
+function syncSaveButton() {
+  const btn = $('#saveBtn');
+  const on = !!trip && getSaved().some(t => t.id === savedId(trip));
+  btn.setAttribute('aria-pressed', String(on));
+  btn.title = on ? 'Saved — tap to remove' : 'Save & watch';
+}
+
+$('#saveBtn').addEventListener('click', () => {
+  if (!trip || !lastRender) return;
+  const id = savedId(trip);
+  const list = getSaved();
+  if (list.some(t => t.id === id)) {
+    setSaved(list.filter(t => t.id !== id));
+    toast('Removed from saved drives.');
+  } else {
+    const score = lastRender.evald.score;
+    list.unshift({ id, from: trip.from, to: trip.to, depart: trip.depart, route: trip.active, breaks: trip.breaks, tz: tripTz, score, now: score, checkedAt: Date.now() });
+    setSaved(list);
+    track('save-trip');
+    toast('Saved. Open the app again before you go and we\'ll show whether the forecast changed.');
+  }
+  syncSaveButton();
+});
+
+function renderSaved() {
+  const list = getSaved();
+  $('#saved').hidden = !list.length;
+  $('#savedList').innerHTML = list.map((t, i) => {
+    const delta = t.now != null && t.score != null ? t.now - t.score : 0;
+    const changed = Math.abs(delta) >= 8;
+    const scoreText = t.now == null ? '—' : changed ? `${t.score} → ${t.now}` : `${t.now}`;
+    const canRemind = t.depart - Date.now() / 1000 > 3 * 3600;
+    return `<li class="saved-item ${changed ? (delta < 0 ? 'is-worse' : 'is-better') : ''}">
+      <button type="button" class="saved-open" data-open="${i}">
+        <span class="saved-when">${esc(fmt.dayHour(t.depart, t.tz || undefined))}</span>
+        <span class="saved-name">${esc(t.from.name)} → ${esc(t.to.name)}</span>
+        ${changed ? `<span class="saved-note">${delta < 0 ? 'Forecast got worse' : 'Forecast improved'}</span>` : ''}
+      </button>
+      <span class="saved-score" data-band="${band(t.now)}" title="Road score${changed ? ' (when saved → now)' : ''}">${scoreText}</span>
+      ${canRemind ? `<button type="button" class="saved-btn" data-remind="${i}" aria-label="Add a calendar reminder to re-check this drive" title="Remind me to re-check">${icon('bell')}</button>` : ''}
+      <button type="button" class="saved-btn" data-remove="${i}" aria-label="Remove saved drive" title="Remove">${icon('x')}</button>
+    </li>`;
+  }).join('');
+}
+
+$('#savedList').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const list = getSaved();
+  if (b.dataset.remove != null) { list.splice(Number(b.dataset.remove), 1); setSaved(list); syncSaveButton(); return; }
+  if (b.dataset.remind != null) { downloadReminder(list[Number(b.dataset.remind)]); return; }
+  const t = list[Number(b.dataset.open)];
+  if (!t) return;
+  combos.from.set(t.from);
+  combos.to.set(t.to);
+  setDepart(t.depart);
+  plan(t.from, t.to, t.depart, { route: t.route || 0, breaks: t.breaks || 'off' });
+});
+
+/** A calendar event the evening before (or 2 h before) that links back to the drive. */
+function downloadReminder(t) {
+  const now = Date.now() / 1000;
+  const at = t.depart - 12 * 3600 > now + 3600 ? t.depart - 12 * 3600 : t.depart - 2 * 3600;
+  const stamp = ts => new Date(ts * 1000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const text = v => String(v).replace(/([,;\\])/g, '\\$1');
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Weather to Travel//EN', 'BEGIN:VEVENT',
+    `UID:${t.id.replace(/[^a-z0-9]/gi, '-')}@weather-to-travel`, `DTSTAMP:${stamp(now)}`,
+    `DTSTART:${stamp(at)}`, `DTEND:${stamp(at + 900)}`,
+    `SUMMARY:${text(`Re-check the forecast: ${t.from.name} → ${t.to.name}`)}`,
+    `DESCRIPTION:${text(`Road score was ${t.score ?? 'unknown'} when you saved it. See what changed: ${tripLink(t)}`)}`,
+    `URL:${tripLink(t)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Re-check your drive', 'TRIGGER:PT0M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+  a.download = 'recheck-drive.ics';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  track('reminder');
+}
+
+/** On arrival, quietly re-score saved drives (at most 3, at most every 30 min each). */
+async function recheckSaved() {
+  const due = getSaved().filter(t => Date.now() - (t.checkedAt || 0) > 30 * 60_000).slice(0, 3);
+  for (const t of due) {
+    try {
+      const options = await loadOptions(t.from, t.to);
+      const o = options[Math.min(t.route || 0, options.length - 1)];
+      await fetchAlerts([o]);
+      const b = withBreaks(o.points, o.route.duration, BREAKS[t.breaks] || BREAKS.off);
+      const now = evaluate(b.points, o.forecasts, t.depart, o.alerts).score;
+      setSaved(getSaved().map(x => (x.id === t.id ? { ...x, now, checkedAt: Date.now() } : x)));
+    } catch { /* offline or busy: keep the last known score */ }
+  }
+}
+renderSaved();
+if (getSaved().length) setTimeout(recheckSaved, 1200);
 
 $('#routeCards').addEventListener('click', e => {
   const card = e.target.closest('.route-card');

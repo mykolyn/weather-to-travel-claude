@@ -6,7 +6,7 @@
 // network. Relaying cross-origin requests through a service worker misbehaved in Safari (hung
 // requests, "access control" failures on map files). The page keeps its own copy of the last
 // good API answers for offline use (see api.js).
-const VERSION = 'wtt-v9';
+const VERSION = 'wtt-v10';
 const SHELL = `${VERSION}-shell`;
 const PAGE_DATA = 'wtt-data-v1'; // owned by the page (api.js); keep it across updates
 
