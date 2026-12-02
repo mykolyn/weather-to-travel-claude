@@ -96,7 +96,7 @@
     </a>
     <nav class="topnav" aria-label="Primary">
       <a href="#how">How it works</a>
-      <a href="#features">Features</a>
+      <a href="#features">What you get</a>
       <a href="#story">Story</a>
       <a href="case-study.html">Case study</a>
     </nav>
@@ -285,12 +285,13 @@
                 <p class="block-note" id="optNote"></p>
               </div>
               <div class="opt" id="opt">
+                <p class="opt-read" id="optRead" aria-live="polite"></p>
                 <div class="opt-bars" id="optBars" role="listbox" aria-label="Road score by departure hour" tabindex="0"></div>
                 <div class="opt-axis" id="optAxis" aria-hidden="true"></div>
               </div>
               <div class="opt-foot">
                 <div class="opt-legend" aria-hidden="true">
-                  <span><i class="lg lg-good"></i>Great</span><span><i class="lg lg-fair"></i>Fair</span><span><i class="lg lg-mixed"></i>Mixed</span><span><i class="lg lg-rough"></i>Rough</span>
+                  <span><i class="lg lg-good"></i>Great</span><span><i class="lg lg-fair"></i>Fair</span><span><i class="lg lg-mixed"></i>Mixed</span><span><i class="lg lg-rough"></i>Rough</span><span><i class="lg lg-day"></i>Day</span><span><i class="lg lg-night"></i>Night</span><span><i class="lg lg-far"></i>Unsure</span>
                 </div>
                 <button type="button" class="btn-best" id="bestBtn" hidden><svg class="ico"><use href="#i-star"/></svg><span id="bestLabel"></span></button>
               </div>
@@ -360,40 +361,36 @@
     <!-- ================= Features ================= -->
     <section class="section features" id="features" aria-labelledby="featTitle">
       <div class="section-head reveal">
-        <p class="eyebrow"><span class="eyebrow-dot"></span>Features</p>
-        <h2 id="featTitle" class="section-title">Built for the drive,<br><span class="muted">not the destination.</span></h2>
+        <p class="eyebrow"><span class="eyebrow-dot"></span>What you get</p>
+        <h2 id="featTitle" class="section-title">A straight answer,<br><span class="muted">then the reasons.</span></h2>
       </div>
-      <div class="feature-grid">
-        <article class="feature reveal">
-          <div class="f-icon f-clear" data-wx="clear"></div>
-          <h3>Arrival-time forecasts</h3>
-          <p>Not "today in Sacramento" — the sky over Sacramento at 10:42 AM, when you're there.</p>
-        </article>
-        <article class="feature reveal">
-          <div class="f-icon" data-wx="storm"></div>
-          <h3>Best time to leave</h3>
-          <p>A 72-hour scan shows whether waiting two hours dodges the storm. Tap any hour to re-plan instantly.</p>
-        </article>
-        <article class="feature reveal">
-          <div class="f-icon" data-wx="snow"></div>
-          <h3>Ice &amp; snow alerts</h3>
-          <p>Freezing temps plus moisture get flagged loudly — the stuff that turns a pass into a parking lot.</p>
-        </article>
-        <article class="feature reveal">
-          <div class="f-icon" data-wx="partly"></div>
-          <h3>Pack-list nudges</h3>
-          <p>A 25° swing between start and finish? You'll know to throw a jacket in the back seat.</p>
-        </article>
-        <article class="feature reveal">
-          <div class="f-icon" data-wx="fog"></div>
-          <h3>Share a link</h3>
-          <p>Every plan has a link. Send it to whoever's riding shotgun.</p>
-        </article>
-        <article class="feature reveal">
-          <div class="f-icon" data-wx="rain"></div>
-          <h3>No keys, no sign-up</h3>
-          <p>Open data from Open-Meteo, OSRM and OpenStreetMap. Works on your phone at the gas station.</p>
-        </article>
+      <div class="show">
+        <div class="show-demo reveal" role="img" aria-label="Example result. Our call: leave 4 hours later. Rain near Folsom around 9:40 AM; leaving at 11 AM scores 88 instead of 49. Below it, a chart of road scores by departure hour and three stops with their weather.">
+          <div class="verdict demo-verdict" data-band="mixed">
+            <div class="ring">
+              <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="ring-track"/><circle cx="60" cy="60" r="52" class="ring-fill" pathLength="100" style="stroke-dashoffset:51"/></svg>
+              <div class="ring-num"><span>49</span><small>/100</small></div>
+            </div>
+            <div class="verdict-copy">
+              <p class="verdict-kicker">Our call</p>
+              <p class="verdict-title">Leave 4 hours later</p>
+              <p class="verdict-text">Rain near Folsom around 9:40 AM. Leaving at 11 AM scores 88 instead of 49.</p>
+              <p class="verdict-meta"><span class="pill">Mixed bag · 49/100</span><span class="pill pill-conf" data-level="high">Forecast confidence: high</span></p>
+            </div>
+          </div>
+          <div class="demo-chart"><div class="demo-bars" id="demoBars"></div></div>
+          <ul class="demo-stops">
+            <li><span class="ds-time">7:00 AM</span><span class="ds-icon" data-wx="partly" data-size="30"></span><span class="ds-name">San Jose</span><span class="ds-temp">56°</span></li>
+            <li class="is-flag"><span class="ds-time">9:40 AM</span><span class="ds-icon" data-wx="rain" data-size="30"></span><span class="ds-name">Folsom <em>rain</em></span><span class="ds-temp">51°</span></li>
+            <li><span class="ds-time">11:30 AM</span><span class="ds-icon" data-wx="snow" data-size="30"></span><span class="ds-name">South Lake Tahoe</span><span class="ds-temp">35°</span></li>
+          </ul>
+        </div>
+        <ul class="show-list">
+          <li class="reveal"><span class="show-ico"><svg class="ico"><use href="#i-check"/></svg></span><div><h3>One clear call</h3><p>Go as planned, leave at a better hour, or take the other road. One tap applies it.</p></div></li>
+          <li class="reveal"><span class="show-ico"><svg class="ico"><use href="#i-clock"/></svg></span><div><h3>Every town, at the hour you pass it</h3><p>Not "today in Sacramento". The sky over Sacramento at 10:42 AM, when you're there, in local time.</p></div></li>
+          <li class="reveal"><span class="show-ico"><svg class="ico"><use href="#i-alert"/></svg></span><div><h3>The things that matter on a road</h3><p>Ice, fog, gusts, heavy rain and official weather alerts, with a breakdown of exactly what cost you points.</p></div></li>
+          <li class="reveal"><span class="show-ico"><svg class="ico"><use href="#i-bookmark"/></svg></span><div><h3>Save it, and see if it changes</h3><p>Forecasts move. Save a drive and the next time you open the app it shows whether yours got better or worse.</p></div></li>
+        </ul>
       </div>
     </section>
 

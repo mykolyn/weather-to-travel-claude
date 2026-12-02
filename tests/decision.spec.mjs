@@ -17,6 +17,19 @@ test.describe('the answer comes first', () => {
     }
   });
 
+  test('the chart and the card suggest the same hour, and never a night start when day works', async ({ page }) => {
+    await openTrip(page, TRIPS.tahoe);
+    const label = await page.locator('#bestLabel').innerText();          // "Suggested: Tomorrow 8 AM · 96"
+    const when = label.replace('Suggested: ', '').split(' · ')[0];
+    await expect(page.locator('#decisionBtnLabel')).toHaveText(`Switch to ${when}`);
+    await expect(page.locator('#optBars .bar.best')).toHaveCount(1);
+    await expect(page.locator('#optBars .bar.best')).not.toHaveClass(/night/);
+    // The readout names your plan until you point at another hour.
+    await expect(page.locator('#optRead')).toContainText('your plan');
+    await page.locator('#optBars .bar.best').hover();
+    await expect(page.locator('#optRead')).toContainText('suggested');
+  });
+
   test('the decision card sits above the stats', async ({ page }) => {
     await openTrip(page, TRIPS.sf);
     const call = await page.locator('#verdict').boundingBox();

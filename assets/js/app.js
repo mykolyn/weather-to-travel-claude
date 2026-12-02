@@ -588,9 +588,15 @@ function render({ animate = false, fresh = false } = {}) {
   $$('#breaksSeg .seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.breaks === trip.breaks)));
 
   const alts = renderRoutes();
-  renderVerdict(evald, stops, best, animate, alts, options);
+  const origin = o.forecasts[0];
+  const isNight = ts => {
+    const last = (origin?.sun || []).filter(e => e.t <= ts).pop();
+    return last ? last.kind === 'sunset' : (hourOf(ts) < 6 || hourOf(ts) >= 20);
+  };
+  const pick = pickTime(evald.score, best, options, isNight);
+  renderVerdict(evald, stops, best, animate, alts, options, pick);
   syncSaveButton();
-  renderOptimizer(options, best, depart);
+  renderOptimizer(options, pick, depart, isNight, evald.score);
   renderAdvice(stops, evald, sunEvents(stops, o.forecasts));
   renderTimeline(stops, animate, v.breaks, o.route, sunEvents(stops, o.forecasts));
   renderStrip(stops);
@@ -671,7 +677,7 @@ function renderRoutes() {
   const top = rows.reduce((a, b) => ((b.score ?? -1) > (a.score ?? -1) ? b : a)).i;
   $('#routeCards').innerHTML = rows.map(r => {
     const extra = Math.round((r.dur - rows[fastest].dur) / 60);
-    const tags = (r.i === fastest ? '<em>Fastest</em>' : `<em class="muted">+${extra} min</em>`) +
+    const tags = (r.i === fastest ? '<em>Fastest</em>' : `<em class="muted">${extra > 0 ? `+${extra} min` : 'Same time'}</em>`) +
       (r.i === top && top !== fastest ? '<em class="good">Best weather</em>' : '');
     return `
     <button type="button" class="route-card ${r.i === trip.active ? 'on' : ''}" data-i="${r.i}" aria-pressed="${r.i === trip.active}" data-band="${band(r.score)}">
@@ -714,7 +720,19 @@ function confidence(endTs) {
  * The answer first: go as planned, leave at a better time, or take the other road.
  * The score and its explanation back the call up rather than leading.
  */
-function renderVerdict(evald, stops, best, animate, alts = [], options = []) {
+/**
+ * A departure worth suggesting: clearly better than the plan (8+ points), as close to the plan as
+ * possible, and in daylight when there's a choice — not a perfect score at 2 AM two days away.
+ */
+function pickTime(score, best, options, isNight) {
+  if (score == null || !best || best.score - score < 8) return null;
+  const target = Math.max(score + 8, Math.min(best.score, 85));
+  const cost = o => Math.abs(o.dep - trip.depart) / 3600 + (isNight(o.dep) ? 5 : 0);
+  return options.filter(o => o.score != null && o.score >= target && Math.abs(o.dep - trip.depart) >= 3600)
+    .sort((a, b) => cost(a) - cost(b))[0] || null;
+}
+
+function renderVerdict(evald, stops, best, animate, alts = [], options = [], pick = null) {
   const score = evald.score;
   const b = band(score);
   const v = $('#verdict');
@@ -735,13 +753,7 @@ function renderVerdict(evald, stops, best, animate, alts = [], options = []) {
   // Candidates that would clearly improve the drive (8+ points).
   const route = alts.filter(r => r.i !== trip.active && r.score != null && score != null && r.score - score >= 8)
     .sort((a, b) => b.score - a.score)[0];
-  let time = null;
-  if (score != null && best && best.score - score >= 8) {
-    // The nearest hour to the plan that is good enough — not a perfect one two days away.
-    const target = Math.max(score + 8, Math.min(best.score, 85));
-    time = options.filter(o => o.score != null && o.score >= target && Math.abs(o.dep - trip.depart) >= 3600)
-      .sort((a, b) => Math.abs(a.dep - trip.depart) - Math.abs(b.dep - trip.depart))[0] || null;
-  }
+  const time = pick;
 
   let title, action = null;
   if (score == null) {
@@ -837,66 +849,63 @@ function countUp(el, to, ms) {
 }
 
 // ---------- Departure optimizer ----------
-function renderOptimizer(options, best, depart) {
+function renderOptimizer(options, pick, depart, isNight = () => false, score = null) {
   const bars = $('#optBars');
   const axis = $('#optAxis');
+  const read = $('#optRead');
+  const bestBtn = $('#bestBtn');
   if (!options.length) {
     bars.innerHTML = '<p class="opt-empty">This drive is too long to compare departures within the forecast window.</p>';
     axis.innerHTML = '';
-    $('#bestBtn').hidden = true;
+    read.innerHTML = '';
+    bestBtn.hidden = true;
     $('#optNote').textContent = '';
     return;
   }
   const depHour = Math.floor(depart / 3600) * 3600;
+  const selIndex = options.findIndex(o => o.dep === depHour);
   bars.innerHTML = options.map((o, i) => {
     const b = band(o.score);
-    const sel = o.dep === depHour;
-    const isBest = best && o.dep === best.dep;
+    const sel = i === selIndex;
+    const isPick = pick && o.dep === pick.dep;
     const h = o.score == null ? 4 : Math.max(6, o.score);
     const far = o.dep - Date.now() / 1000 > 48 * 3600;
-    const hr0 = hourOf(o.dep);
-    const night = hr0 < 6 || hr0 >= 21;
-    return `<button type="button" role="option" class="bar ${sel ? 'sel' : ''} ${isBest ? 'best' : ''} ${night ? 'night' : ''} ${far ? 'far' : ''}" data-i="${i}" data-band="${b}"
-      aria-selected="${sel}" tabindex="${sel || (i === 0 && !options.some(x => x.dep === depHour)) ? 0 : -1}"
-      aria-label="Leave ${fmt.dayHour(o.dep)}, road score ${o.score ?? 'unknown'}${isBest ? ', best' : ''}"
+    const cls = [sel && 'sel', isPick && 'best', isNight(o.dep) && 'night', far && 'far', hourOf(o.dep) === 0 && i > 0 && 'mid'].filter(Boolean).join(' ');
+    return `<button type="button" role="option" class="bar ${cls}" data-i="${i}" data-band="${b}"
+      aria-selected="${sel}" tabindex="${sel || (i === 0 && selIndex < 0) ? 0 : -1}"
+      aria-label="Leave ${fmt.dayHour(o.dep)}, road score ${o.score ?? 'unknown'}${isPick ? ', suggested' : ''}"
       style="--h:${h}%"><span></span></button>`;
-  }).join('') + '<div class="opt-tip" id="optTip" hidden></div>';
+  }).join('');
 
-  // Axis labels: each midnight + every 6 h.
+  // Axis: day names at each midnight, a quiet "noon" between.
   const n = options.length;
   axis.innerHTML = options.map((o, i) => {
     const hr = hourOf(o.dep);
-    if (hr % 12 !== 0 || i === 0 || i > n - 3) return '';
+    if (hr % 12 !== 0 || i < 2 || i > n - 3) return '';
     const left = ((i + 0.5) / n) * 100;
-    const label = hr === 0 ? fmt.day(o.dep) : 'Noon';
-    return `<span class="${hr === 0 ? 'day' : ''}" style="left:${left}%">${label}</span>`;
+    return `<span class="${hr === 0 ? 'day' : ''}" style="left:${left}%">${hr === 0 ? esc(fmt.day(o.dep)) : 'noon'}</span>`;
   }).join('');
 
-  $('#optNote').textContent = 'Next 72 hours · tap a bar to re-plan · striped = less certain';
-  const bestBtn = $('#bestBtn');
-  if (best && best.dep !== depHour) {
+  // Readout: what the highlighted hour means. Shows your plan until you point at another hour.
+  const show = (o, mine) => {
+    read.innerHTML = `<span class="opt-chip" data-band="${band(o.score)}">${o.score ?? '—'}</span>
+      <span><strong>${esc(fmt.dayHour(o.dep))}</strong>${mine ? ' · your plan' : pick && o.dep === pick.dep ? ' · suggested' : ''}${isNight(o.dep) ? ' · dark at the start' : ''}</span>`;
+  };
+  const mine = () => show(selIndex >= 0 ? options[selIndex] : { dep: depart, score }, true);
+  mine();
+
+  $('#optNote').textContent = 'Next 72 hours · tap an hour to re-plan';
+  if (pick) {
     bestBtn.hidden = false;
-    $('#bestLabel').textContent = `Best: ${fmt.dayHour(best.dep)} · ${best.score}`;
-    bestBtn.onclick = () => changeDeparture(best.dep);
-  } else if (best) {
-    bestBtn.hidden = false;
-    $('#bestLabel').textContent = 'You picked the best hour';
-    bestBtn.onclick = null;
+    $('#bestLabel').textContent = `Suggested: ${fmt.dayHour(pick.dep)} · ${pick.score}`;
+    bestBtn.onclick = () => changeDeparture(pick.dep);
   } else bestBtn.hidden = true;
 
-  const tip = $('#optTip');
-  const showTip = btn => {
-    const o = options[btn.dataset.i];
-    tip.innerHTML = `<strong>${o.score ?? '—'}</strong>${esc(fmt.dayHour(o.dep))}`;
-    tip.hidden = false;
-    const r = btn.getBoundingClientRect(), pr = bars.getBoundingClientRect();
-    const x = Math.min(Math.max(r.left - pr.left + r.width / 2 + bars.scrollLeft, 44), bars.scrollWidth - 44);
-    tip.style.left = `${x}px`;
-  };
-  bars.onpointerover = e => { const btn = e.target.closest('.bar'); if (btn) showTip(btn); };
-  bars.onpointerleave = () => { tip.hidden = true; };
-  bars.onfocusin = e => { const btn = e.target.closest('.bar'); if (btn) showTip(btn); };
-  bars.onfocusout = () => { tip.hidden = true; };
+  const at = e => { const btn = e.target.closest?.('.bar'); return btn ? options[btn.dataset.i] : null; };
+  bars.onpointerover = e => { const o = at(e); if (o) show(o, o.dep === depHour); };
+  bars.onpointerleave = mine;
+  bars.onfocusin = e => { const o = at(e); if (o) show(o, o.dep === depHour); };
+  bars.onfocusout = mine;
   bars.onclick = e => {
     const btn = e.target.closest('.bar');
     if (btn) changeDeparture(options[btn.dataset.i].dep, btn.dataset.i);
@@ -1518,7 +1527,15 @@ onScroll();
 // ===================================================================
 // Decorative: feature icons, reveal-on-scroll, scene motion
 // ===================================================================
-$$('.f-icon[data-wx]').forEach(el => { el.innerHTML = weatherIcon(el.dataset.wx, true, { size: 56 }); });
+$$('[data-wx]').forEach(el => { el.innerHTML = weatherIcon(el.dataset.wx, el.dataset.night == null, { size: Number(el.dataset.size) || 56 }); });
+// The landing page's example chart (illustrative data).
+{
+  const demo = $('#demoBars');
+  if (demo) {
+    const scores = [52, 50, 47, 45, 44, 46, 49, 55, 63, 74, 88, 94, 96, 97, 96, 95, 93, 92, 90, 86, 80, 71, 64, 60, 58, 57, 55, 56, 60, 66, 73, 82, 90, 93, 95, 94];
+    demo.innerHTML = scores.map((v, i) => `<i class="${i === 6 ? 'you' : ''} ${i === 10 ? 'pick' : ''} ${i < 7 || (i >= 18 && i < 31) ? 'night' : ''}" data-band="${band(v)}" style="--h:${v}%"></i>`).join('');
+  }
+}
 
 if ('IntersectionObserver' in window && !reduceMotion) {
   const io = new IntersectionObserver(entries => entries.forEach(en => {
